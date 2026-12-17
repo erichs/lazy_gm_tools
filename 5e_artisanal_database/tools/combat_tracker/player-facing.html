@@ -107,6 +107,41 @@
             border-radius: 3px; /* Match container rounding */
         }
 
+        /* Drag handle on the gallery's left edge, sitting in the gap between panels.
+           Shown only when another panel shares the row. Double-click resets. */
+        .image-gallery-container.visible { overflow: visible; }
+        .gallery-resizer {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: -20px;
+            width: 20px;
+            cursor: col-resize;
+            touch-action: none;
+            display: none;
+        }
+        .gallery-resizer::after {
+            content: '';
+            position: absolute;
+            top: 50%;
+            left: 7px;
+            width: 6px;
+            height: 64px;
+            margin-top: -32px;
+            border-radius: 3px;
+            background: #c8b796;
+            opacity: 0.45;
+            transition: opacity 0.2s, background-color 0.2s;
+        }
+        .gallery-resizer:hover::after,
+        .gallery-resizer:focus-visible::after,
+        body.resizing-gallery .gallery-resizer::after { opacity: 1; background: #fdf5e6; }
+        .gallery-resizer:focus { outline: none; }
+        body.sharing-row .gallery-resizer { display: block; }
+        /* While dragging, the iframe must not swallow the pointer */
+        body.resizing-gallery { cursor: col-resize; user-select: none; }
+        body.resizing-gallery iframe { pointer-events: none; }
+
         /* Header styling */
         .header h1 {
             font-family: 'MedievalSharp', cursive;
@@ -270,6 +305,9 @@
     </div>
 
     <div class="image-gallery-container" id="imageGalleryContainer">
+        <div class="gallery-resizer" id="galleryResizer" role="separator" aria-orientation="vertical"
+             aria-label="Resize the image gallery" tabindex="0"
+             title="Drag to resize the gallery. Double-click to reset."></div>
         <iframe
             id="imageGalleryFrame"
             src="http://localhost:8080"
@@ -506,6 +544,8 @@
             // Image gallery is always visible
             imageContainer.classList.add('visible');
 
+            applyGalleryWidth();
+
             // Debug logging
             console.log('Layout updated:', {
                 combat: combatContainer.classList.contains('visible'),
@@ -515,7 +555,98 @@
             });
         }
 
+        // --- Resizable image gallery ---
+        // The width you drag to is kept as a fraction of the row, so it survives a window
+        // resize, and is used only while another panel shares the row. Alone, the gallery
+        // fills the screen as before.
+        const GALLERY_WIDTH_KEY = 'playerFacingGalleryWidth';
+        const PANEL_MIN = 300, PANEL_GAP = 20;
+
+        function rowWidth() {
+            const cs = getComputedStyle(document.body);
+            return document.body.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+        }
+
+        function otherVisiblePanels() {
+            return ['combatTrackerContainer', 'referenceContainer']
+                .filter(id => document.getElementById(id).classList.contains('visible')).length;
+        }
+
+        function clampGalleryWidth(px) {
+            const others = otherVisiblePanels();
+            const max = rowWidth() - others * (PANEL_MIN + PANEL_GAP);
+            return Math.round(Math.max(PANEL_MIN, Math.min(max, px)));
+        }
+
+        function savedGalleryFraction() {
+            const f = parseFloat(localStorage.getItem(GALLERY_WIDTH_KEY));
+            return f > 0 && f < 1 ? f : null;
+        }
+
+        function applyGalleryWidth() {
+            const gallery = document.getElementById('imageGalleryContainer');
+            const handle = document.getElementById('galleryResizer');
+            const sharing = otherVisiblePanels() > 0;
+            const f = savedGalleryFraction();
+            document.body.classList.toggle('sharing-row', sharing);
+            if (sharing && f) {
+                gallery.style.flex = '0 0 ' + clampGalleryWidth(f * rowWidth()) + 'px';
+            } else {
+                gallery.style.flex = '';
+            }
+            const now = Math.round(gallery.getBoundingClientRect().width / rowWidth() * 100);
+            handle.setAttribute('aria-valuenow', String(now));
+            handle.setAttribute('aria-valuetext', 'Gallery ' + now + '% of the screen');
+        }
+
+        function setGalleryWidth(px) {
+            const w = clampGalleryWidth(px);
+            localStorage.setItem(GALLERY_WIDTH_KEY, String(w / rowWidth()));
+            applyGalleryWidth();
+        }
+
+        function initGalleryResizer() {
+            const handle = document.getElementById('galleryResizer');
+            const gallery = document.getElementById('imageGalleryContainer');
+            let right = 0, grab = 0;
+
+            handle.addEventListener('pointerdown', e => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                const box = gallery.getBoundingClientRect();
+                right = box.right;
+                grab = box.left - e.clientX; // where on the handle it was grabbed, so nothing jumps
+                handle.setPointerCapture(e.pointerId);
+                document.body.classList.add('resizing-gallery');
+            });
+            handle.addEventListener('pointermove', e => {
+                if (!handle.hasPointerCapture(e.pointerId)) return;
+                setGalleryWidth(right - e.clientX - grab);
+            });
+            const end = e => {
+                if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+                document.body.classList.remove('resizing-gallery');
+            };
+            handle.addEventListener('pointerup', end);
+            handle.addEventListener('pointercancel', end);
+            handle.addEventListener('dblclick', () => {
+                localStorage.removeItem(GALLERY_WIDTH_KEY);
+                applyGalleryWidth();
+            });
+            // Arrow keys: left widens the gallery, right narrows it
+            handle.addEventListener('keydown', e => {
+                const step = e.shiftKey ? 100 : 20;
+                const w = gallery.getBoundingClientRect().width;
+                if (e.key === 'ArrowLeft') setGalleryWidth(w + step);
+                else if (e.key === 'ArrowRight') setGalleryWidth(w - step);
+                else return;
+                e.preventDefault();
+            });
+            window.addEventListener('resize', applyGalleryWidth);
+        }
+
         function initializePlayerView() {
+            initGalleryResizer();
             const existingData = localStorage.getItem('combatTrackerSync');
             if (existingData) {
                 updateFromDMTracker(JSON.parse(existingData));
